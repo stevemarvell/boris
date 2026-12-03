@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 // Dependabot runs get Dependabot's secrets, so CLAUDE_CODE_OAUTH_TOKEN is empty
 // there and no review can start (#244). Each review job must ask first and skip
@@ -203,8 +204,25 @@ describe("the gate reads the same in both jobs", () => {
 // #438: claude-code-action fetches the PR head before it configures its own
 // git auth, and the checkout persists nothing, so on a private repository the
 // fetch failed with "could not read Username". Each job gives that fetch a
-// step-scoped credential and takes it off again. This runs both steps' own
-// shell against a real repository and reads the config back.
+// step-scoped credential and takes it off again. This parses the workflows and
+// runs both steps' own shell against a real repository, reading the config back.
+interface YStep {
+  name?: string;
+  id?: string;
+  uses?: string;
+  if?: string;
+  run?: string;
+  "continue-on-error"?: unknown;
+  with?: Record<string, unknown>;
+}
+
+function ySteps(file: string, job: string): YStep[] {
+  const doc = parse(
+    readFileSync(join(REPO_ROOT, ".github/workflows", file), "utf8"),
+  ) as { jobs: Record<string, { steps: YStep[] }> };
+  return doc.jobs[job]?.steps ?? [];
+}
+
 function gitConfigHeader(repo: string): string {
   const r = spawnSync(
     "git",
@@ -214,26 +232,39 @@ function gitConfigHeader(repo: string): string {
   return r.stdout;
 }
 
-for (const job of JOBS) {
-  describe(`${job}: credential for the action's fetch`, () => {
-    const list = steps(job);
+const CASES = [
+  { file: "claude-code-review.yml", job: "code-review", guarded: true },
+  { file: "claude-code-review.yml", job: "security-review", guarded: true },
+  { file: "claude.yml", job: "claude", guarded: false },
+];
+
+for (const { file, job, guarded } of CASES) {
+  describe(`${file} ${job}: credential for the action's fetch`, () => {
+    const list = ySteps(file, job);
+    const actionAt = list.findIndex((s) =>
+      s.uses?.startsWith("anthropics/claude-code-action@"),
+    );
     const give = list.find((s) => s.name === "Give the action's first fetch a credential");
     const take = list.find((s) => s.name === "Take the fetch credential back off");
-    const reviewAt = list.findIndex((s) => s.id === "review");
 
-    it("sits between the checkout and the review, and is removed after it", () => {
+    it("gives immediately before the action and takes after it, always", () => {
+      expect(actionAt).toBeGreaterThan(0);
       expect(give).toBeDefined();
       expect(take).toBeDefined();
-      const checkoutAt = list.findIndex((s) => s.text.includes("actions/checkout@"));
-      expect(list.indexOf(give as Step)).toBeGreaterThan(checkoutAt);
-      expect(list.indexOf(give as Step)).toBeLessThan(reviewAt);
-      expect(list.indexOf(take as Step)).toBeGreaterThan(reviewAt);
-      expect(take?.condition).toBe("always() && steps.token.outputs.available != 'false'");
+      expect(list.indexOf(give as YStep)).toBe(actionAt - 1);
+      expect(list.indexOf(take as YStep)).toBeGreaterThan(actionAt);
+      const always = guarded
+        ? "always() && steps.token.outputs.available != 'false'"
+        : "always()";
+      expect(take?.if).toBe(always);
+      expect(take?.["continue-on-error"]).toBeUndefined();
     });
 
-    it("keeps persist-credentials: false on the checkout", () => {
-      const checkout = list.find((s) => s.text.includes("actions/checkout@"));
-      expect(checkout?.text).toContain("persist-credentials: false");
+    it("comes after a checkout that keeps persist-credentials: false", () => {
+      const checkoutAt = list.findIndex((s) => s.uses?.startsWith("actions/checkout@"));
+      expect(checkoutAt).toBeGreaterThanOrEqual(0);
+      expect(checkoutAt).toBeLessThan(list.indexOf(give as YStep));
+      expect(list[checkoutAt]?.with?.["persist-credentials"]).toBe(false);
     });
 
     it("sets a local extraheader for the fetch, and unsets it afterwards", { timeout: 15_000 }, () => {
@@ -245,19 +276,18 @@ for (const job of JOBS) {
           GH_TOKEN: "ghs_testtoken",
           SERVER_URL: "https://github.com",
         };
-        const a = spawnSync("bash", ["-e", "-c", script(give as Step)], {
+        const a = spawnSync("bash", ["-e", "-c", give?.run ?? ""], {
           cwd: repo,
           env,
           encoding: "utf8",
         });
         expect(a.status).toBe(0);
-        const header = gitConfigHeader(repo);
         const encoded = Buffer.from("x-access-token:ghs_testtoken").toString("base64");
-        expect(header.trim()).toBe(`AUTHORIZATION: basic ${encoded}`);
+        expect(gitConfigHeader(repo).trim()).toBe(`AUTHORIZATION: basic ${encoded}`);
         // The token is masked in the log before it could be printed.
         expect(a.stdout).toContain(`::add-mask::${encoded}`);
 
-        const b = spawnSync("bash", ["-e", "-c", script(take as Step)], {
+        const b = spawnSync("bash", ["-e", "-c", take?.run ?? ""], {
           cwd: repo,
           env,
           encoding: "utf8",

@@ -280,9 +280,10 @@ jobs:
       # before it configures its own git auth, so on a private repository that
       # fetch fails with "could not read Username". Public ones fetch
       # anonymously, which is why a public repository never saw it. Give that one fetch the
-      # job's read-only token as a local extraheader, the same header checkout
+      # job's token (contents: read plus pull-requests: write) as a local extraheader, the same header checkout
       # would have written, and take it off again in the step after the action.
-      # The action also unsets it itself when it configures git. docs/data-governance.md.
+      # The control is the pinned action (c84e279) unsetting this key before the
+      # session starts; the cleanup after it is defence in depth. docs/data-governance.md.
       - name: Give the action's first fetch a credential
         if: steps.token.outputs.available != 'false'
         env:
@@ -453,9 +454,10 @@ jobs:
       # before it configures its own git auth, so on a private repository that
       # fetch fails with "could not read Username". Public ones fetch
       # anonymously, which is why a public repository never saw it. Give that one fetch the
-      # job's read-only token as a local extraheader, the same header checkout
+      # job's token (contents: read plus pull-requests: write) as a local extraheader, the same header checkout
       # would have written, and take it off again in the step after the action.
-      # The action also unsets it itself when it configures git. docs/data-governance.md.
+      # The control is the pinned action (c84e279) unsetting this key before the
+      # session starts; the cleanup after it is defence in depth. docs/data-governance.md.
       - name: Give the action's first fetch a credential
         if: steps.token.outputs.available != 'false'
         env:
