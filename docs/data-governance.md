@@ -81,7 +81,20 @@ checks` job in `.github/workflows/pr-checks.yml`, which carries a write-scoped
 token instead and is described after them; since #359 its scripts come from the
 base commit, not the pull request. Every checkout sets
 `persist-credentials: false`, so none leaves a token in `.git/config`; a test
-(`scripts/test/checkout-credentials.test.ts`) fails on any that does not. In
+(`scripts/test/checkout-credentials.test.ts`) fails on any that does not. The two review jobs, and `claude.yml`, still fetch a pull request's head
+through `claude-code-action`, which does so *before* it configures its own git
+authentication; with nothing persisted, that fetch fails on a repository that is not public
+(#438: `could not read Username`; a public one fetches anonymously, which hid it
+here). The pinned action has no input that fixes this (its `github_token` only
+feeds its later auth), so each job sets the read-only job token as a local
+`http.<server>/.extraheader` in the step before the action and unsets it in an
+`always()` step after it; the action removes the same header itself when it
+configures git. The token is `contents: read`, is masked, and exists in
+`.git/config` only between those steps, not for the checkout's lifetime.
+`scripts/test/claude-code-review-workflow.test.ts` pins the pair and the
+`persist-credentials: false` it works around. Proof on a non-public repository is
+the first product pull request after a sync.
+In
 all three jobs the workflow file itself is read from the pull request's ref
 (`pull_request`), so a pull request that edits the workflow runs its own steps
 with what the job holds; that is bounded by one account with write access and

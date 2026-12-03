@@ -199,3 +199,74 @@ describe("the gate reads the same in both jobs", () => {
     expect(norm(script(a as Step))).toBe(norm(script(b as Step)));
   });
 });
+
+// #438: claude-code-action fetches the PR head before it configures its own
+// git auth, and the checkout persists nothing, so on a private repository the
+// fetch failed with "could not read Username". Each job gives that fetch a
+// step-scoped credential and takes it off again. This runs both steps' own
+// shell against a real repository and reads the config back.
+function gitConfigHeader(repo: string): string {
+  const r = spawnSync(
+    "git",
+    ["config", "--local", "--get-all", "http.https://github.com/.extraheader"],
+    { cwd: repo, encoding: "utf8" },
+  );
+  return r.stdout;
+}
+
+for (const job of JOBS) {
+  describe(`${job}: credential for the action's fetch`, () => {
+    const list = steps(job);
+    const give = list.find((s) => s.name === "Give the action's first fetch a credential");
+    const take = list.find((s) => s.name === "Take the fetch credential back off");
+    const reviewAt = list.findIndex((s) => s.id === "review");
+
+    it("sits between the checkout and the review, and is removed after it", () => {
+      expect(give).toBeDefined();
+      expect(take).toBeDefined();
+      const checkoutAt = list.findIndex((s) => s.text.includes("actions/checkout@"));
+      expect(list.indexOf(give as Step)).toBeGreaterThan(checkoutAt);
+      expect(list.indexOf(give as Step)).toBeLessThan(reviewAt);
+      expect(list.indexOf(take as Step)).toBeGreaterThan(reviewAt);
+      expect(take?.condition).toBe("always() && steps.token.outputs.available != 'false'");
+    });
+
+    it("keeps persist-credentials: false on the checkout", () => {
+      const checkout = list.find((s) => s.text.includes("actions/checkout@"));
+      expect(checkout?.text).toContain("persist-credentials: false");
+    });
+
+    it("sets a local extraheader for the fetch, and unsets it afterwards", { timeout: 15_000 }, () => {
+      const repo = mkdtempSync(join(tmpdir(), "review-fetch-cred-"));
+      try {
+        spawnSync("git", ["init", "-q"], { cwd: repo });
+        const env = {
+          PATH: process.env["PATH"] ?? "",
+          GH_TOKEN: "ghs_testtoken",
+          SERVER_URL: "https://github.com",
+        };
+        const a = spawnSync("bash", ["-e", "-c", script(give as Step)], {
+          cwd: repo,
+          env,
+          encoding: "utf8",
+        });
+        expect(a.status).toBe(0);
+        const header = gitConfigHeader(repo);
+        const encoded = Buffer.from("x-access-token:ghs_testtoken").toString("base64");
+        expect(header.trim()).toBe(`AUTHORIZATION: basic ${encoded}`);
+        // The token is masked in the log before it could be printed.
+        expect(a.stdout).toContain(`::add-mask::${encoded}`);
+
+        const b = spawnSync("bash", ["-e", "-c", script(take as Step)], {
+          cwd: repo,
+          env,
+          encoding: "utf8",
+        });
+        expect(b.status).toBe(0);
+        expect(gitConfigHeader(repo)).toBe("");
+      } finally {
+        rmSync(repo, { recursive: true, force: true });
+      }
+    });
+  });
+}
