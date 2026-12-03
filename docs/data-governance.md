@@ -46,19 +46,15 @@ deployed through it: an agent reviewing a pull request has to be able to
 load one. That stays true the day deployment comes back, and is recorded
 here so it isn't re-discovered as a surprise.
 
-A product that keeps Vercel Authentication on for its deployments marks the
-app `"protected": true` in its `deploy` block. `smoke` then sends Vercel's
-`x-vercel-protection-bypass` header, from the `VERCEL_AUTOMATION_BYPASS_SECRET`
-repository secret, on every request to that app, and only to that app; it
-fails naming the secret if it is not set. The secret is a credential that lets
-a request past Deployment Protection, so it is held as a repository secret
-only, is never echoed by `smoke`, and is rotated in the Vercel project's
-Deployment Protection settings.
+A product may keep Vercel Authentication on for its deployments. That product
+holds a credential the base does not: see *A fifth credential*, below.
 
 ## Why that is acceptable
 
 Nothing is exposed because nothing is deployed. There is nothing to protect,
-so there is nothing to authenticate. The moment that stops being true —
+so there is nothing to authenticate. (A product with an app marked
+`deploy.protected` is not in this position: it is deployed, and it holds the
+bypass secret described below, so this reasoning does not carry over to it.) The moment that stops being true —
 `npm run deploy:add` run for real, against a real Vercel project — this
 section has to be rewritten for what the newly deployed app actually holds
 and serves, not left to describe a state that no longer exists.
@@ -307,6 +303,42 @@ what add one, and record its expiry in this file and README.md's secrets
 table — bounds this by that recorded date. On that day the job fails loudly
 and nothing else is affected: deploys go through Vercel's Git integration,
 not this token.
+
+### A fifth credential, in the branch-code class
+
+An app whose `deploy` block says `"protected": true` (Vercel Authentication
+left on) makes `.github/workflows/smoke.yml` hold `VERCEL_AUTOMATION_BYPASS_SECRET`,
+Vercel's Protection Bypass for Automation secret for that project. It reaches
+only the `node scripts/smoke.mjs` step, as an environment variable. `smoke.mjs`
+sends it only to a protected app, only as the `x-vercel-protection-bypass`
+header, never follows a redirect with it, hands it to that app's `smoke.sh`
+and to no other, and writes it to no log. A product with no protected app sets
+no such secret and holds nothing here.
+
+**What it grants.** A request carrying it passes Deployment Protection for
+every deployment of that Vercel project, production included, not only the one
+smoke checks. Anyone holding it reads a private product as its owner would.
+
+**What runs beside it.** Unlike the fourth credential, branch code does. A
+push to `develop` or `main` runs the merged commit's own `smoke.yml` and
+`smoke.mjs`, and `workflow_dispatch` runs the dispatched ref's: a person with
+write access can dispatch a branch whose `smoke.yml` or `smoke.mjs` prints or
+sends the secret, and the app's own `smoke.sh` is branch code too. So it is in
+the same class as the review credentials above, and bounded the same way:
+**one person has write access, so that code is the owner's own, run with the
+owner's own credential.** The trigger below voids it for this secret too.
+
+**What bounds it in time.** Vercel gives the secret no expiry, so rotation is
+the bound: regenerate it in the Vercel project (Settings, Deployment
+Protection) and `gh secret set` it again, and record the date of the last
+rotation in README.md's secrets table, on the `VERCEL_AUTOMATION_BYPASS_SECRET`
+row. Rotate it as well whenever a second person is given write access or the
+secret may have been printed.
+
+**What voids it.** A second person gets write access while it is set. Before
+that, move the secret out of the repository secrets into an environment secret
+on an environment restricted to `develop` and `main`, so a dispatched branch
+cannot read it, and rewrite this section.
 
 ### The trigger
 

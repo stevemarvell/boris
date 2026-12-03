@@ -3,12 +3,16 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { apps, loadProject, type Project } from '../project.mjs';
-import { branchAlias, buildIsEquivalent } from '../deploy/vercel/smoke.mjs';
-import { BYPASS_HEADER, BYPASS_SECRET_ENV, GATE_ATTEMPTS, appUrls, bypassHeaders, missingSecretProblem, isDevelopPush, developProject, branchOfRef, notProductionBranch, gateForEvent, isCommitSha, runGit, smoke, waitForCommit, type FetchJson, type Git } from '../smoke.mjs';
+import { branchAlias, buildIsEquivalent, bypass } from '../deploy/vercel/smoke.mjs';
+import { parse as parseYaml } from 'yaml';
+
+const BYPASS_HEADER = bypass.header;
+const BYPASS_SECRET_ENV = bypass.secretEnv;
+import { GATE_ATTEMPTS, appUrls, bypassHeaders, httpFetchJson, missingSecretProblem, isDevelopPush, developProject, branchOfRef, notProductionBranch, gateForEvent, isCommitSha, runGit, smoke, waitForCommit, type FetchJson, type Git } from '../smoke.mjs';
 
 const project = (): Project => ({
   name: 'thing',
@@ -246,7 +250,7 @@ describe('a deployment behind Vercel Authentication', () => {
       sleep: noSleep,
       run: (script, _urls, extraEnv) => (ran.push([script, extraEnv ?? {}]), 0),
       log: (line) => logged.push(line),
-      bypassSecret: SECRET,
+      env: { [BYPASS_SECRET_ENV]: SECRET },
     });
     expect(result.ok).toBe(true);
     expect(seen).toEqual([
@@ -259,7 +263,7 @@ describe('a deployment behind Vercel Authentication', () => {
 
   it('sends the header on a run with no gate too', async () => {
     const { fetchJson, seen } = guarded(SECRET);
-    const result = await smoke({ project: protectedProject(), sha: '', gate: false, fetchJson, git: gitSays(1), sleep: noSleep, run: () => 0, log: quiet, bypassSecret: SECRET });
+    const result = await smoke({ project: protectedProject(), sha: '', gate: false, fetchJson, git: gitSays(1), sleep: noSleep, run: () => 0, log: quiet, env: { [BYPASS_SECRET_ENV]: SECRET } });
     expect(result.ok).toBe(true);
     expect(seen[0]).toEqual({ url: 'https://back.example/health', headers: { [BYPASS_HEADER]: SECRET } });
   });
@@ -267,8 +271,8 @@ describe('a deployment behind Vercel Authentication', () => {
   it('fails before any request, naming the secret and the human step, when the secret is missing', async () => {
     const { fetchJson, asked } = server(answers());
     let ran = 0;
-    for (const bypassSecret of [undefined, '']) {
-      const result = await smoke({ project: protectedProject(), sha: NEW, fetchJson, git: gitSays(1), sleep: noSleep, run: () => (ran++, 0), log: quiet, bypassSecret });
+    for (const secret of [undefined, '']) {
+      const result = await smoke({ project: protectedProject(), sha: NEW, fetchJson, git: gitSays(1), sleep: noSleep, run: () => (ran++, 0), log: quiet, env: { [BYPASS_SECRET_ENV]: secret } });
       expect(result.ok).toBe(false);
       expect(result.reason).toContain('VERCEL_AUTOMATION_BYPASS_SECRET');
       expect(result.reason).toContain('back');
@@ -289,7 +293,7 @@ describe('a deployment behind Vercel Authentication', () => {
 
   it('with the wrong secret the deployment turns the gate away: it fails at the ceiling instead of passing', async () => {
     const { fetchJson } = guarded(SECRET);
-    const result = await waitForCommit({ project: protectedProject(), name: 'back', sha: NEW, fetchJson, git: gitSays(1), sleep: noSleep, log: quiet, attempts: 2, headers: bypassHeaders(protectedProject().apps.back!, 'wrong') });
+    const result = await waitForCommit({ project: protectedProject(), name: 'back', sha: NEW, fetchJson, git: gitSays(1), sleep: noSleep, log: quiet, attempts: 2, headers: bypassHeaders(protectedProject().apps.back!, { [BYPASS_SECRET_ENV]: 'wrong' }) });
     expect(result.ok).toBe(false);
   });
 
@@ -305,7 +309,7 @@ describe('a deployment behind Vercel Authentication', () => {
       sleep: noSleep,
       run: (_script, _urls, extraEnv) => (ran.push(extraEnv ?? {}), 0),
       log: quiet,
-      bypassSecret: SECRET,
+      env: { [BYPASS_SECRET_ENV]: SECRET },
     });
     expect(result.ok).toBe(true);
     expect(seen.every((s) => Object.keys(s.headers).length === 0)).toBe(true);
@@ -316,7 +320,7 @@ describe('a deployment behind Vercel Authentication', () => {
     const { fetchJson } = server(answers());
     const result = await smoke({ project: project(), sha: NEW, fetchJson, git: gitSays(1), sleep: noSleep, run: () => 0, log: quiet });
     expect(result.ok).toBe(true);
-    expect(missingSecretProblem(project(), '')).toBeNull();
+    expect(missingSecretProblem(project(), {})).toBeNull();
   });
 
   it('keeps the protected flag on a develop alias project', () => {
@@ -347,10 +351,102 @@ describe('a deployment behind Vercel Authentication', () => {
     }
   });
 
-  it('the workflow maps the repository secret into the smoke step', () => {
+  it('the workflow maps the repository secret on the smoke.mjs step only, not the job or any other step', () => {
     const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-    const workflow = readFileSync(join(root, '.github/workflows/smoke.yml'), 'utf8');
-    expect(workflow).toContain('VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}');
+    const workflow = parseYaml(readFileSync(join(root, '.github/workflows/smoke.yml'), 'utf8')) as {
+      env?: Record<string, string>;
+      jobs: Record<string, { env?: Record<string, string>; steps: { run?: string; env?: Record<string, string> }[] }>;
+    };
+    expect(workflow.env?.[BYPASS_SECRET_ENV]).toBeUndefined();
+    const job = workflow.jobs.smoke!;
+    expect(job.env?.[BYPASS_SECRET_ENV]).toBeUndefined();
+    const holders = job.steps.filter((step) => step.env?.[BYPASS_SECRET_ENV] !== undefined);
+    expect(holders.map((step) => step.run)).toEqual(['node scripts/smoke.mjs']);
+    expect(holders[0]!.env![BYPASS_SECRET_ENV]).toBe('${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}');
+  });
+
+  describe('redirects', () => {
+    const open: Server[] = [];
+    afterEach(() => {
+      for (const server of open.splice(0)) server.close();
+    });
+    const listen = async (handler: Parameters<typeof createServer>[1]) => {
+      const server = createServer(handler);
+      open.push(server);
+      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    };
+
+    it('does not forward the bypass header to the origin a protected deployment redirects to', async () => {
+      const seenElsewhere: (string | string[] | undefined)[] = [];
+      const elsewhere = await listen((req, res) => {
+        seenElsewhere.push(req.headers[BYPASS_HEADER]);
+        res.end('{"commit":"x"}');
+      });
+      const origin = await listen((_req, res) => res.writeHead(302, { location: `${elsewhere}/health` }).end());
+      await expect(httpFetchJson()(`${origin}/health`, { [BYPASS_HEADER]: 'sekrit-value-123' })).rejects.toThrow(/redirect not followed/);
+      expect(seenElsewhere).toEqual([]);
+    });
+
+    it('still follows a redirect for a request carrying no bypass header', async () => {
+      const elsewhere = await listen((_req, res) => res.end('{"commit":"x"}'));
+      const origin = await listen((_req, res) => res.writeHead(302, { location: `${elsewhere}/health` }).end());
+      await expect(httpFetchJson()(`${origin}/health`)).resolves.toEqual({ commit: 'x' });
+    });
+  });
+
+  // Runs scripts/smoke.mjs for real, its fetch stubbed (a project.json deploy.url must be https) and its smoke
+  // script printing the variable, so what the script's environment holds is observed and not computed.
+  describe('the secret in the environment of the app checks, as a process', () => {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const dirs: string[] = [];
+    afterEach(() => {
+      for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+    const runWith = (isProtected: boolean) =>
+      new Promise<{ code: number; out: string }>((done) => {
+        // Inside the repository: project.json only accepts relative paths that stay in it. Removed afterwards.
+        const dir = mkdtempSync(join(root, 'smoke-env-'));
+        dirs.push(dir);
+        const rel = relative(root, dir);
+        mkdirSync(join(dir, 'svc'));
+        writeFileSync(join(dir, 'svc', 'check.sh'), `echo "SECRET=[$(printenv ${BYPASS_SECRET_ENV})]"\n`);
+        writeFileSync(join(dir, 'stub.mjs'), `globalThis.fetch = async () => new Response(JSON.stringify({ commit: '${'a'.repeat(40)}' }));\n`);
+        const manifest = {
+          name: 'thing',
+          apps: {
+            svc: {
+              path: `${rel}/svc`,
+              toolchain: 'python',
+              reads: [`${rel}/svc`],
+              deploy: { provider: 'vercel', team: 't', project: 'p', url: 'https://svc.example', commitEndpoint: '/health', ...(isProtected ? { protected: true } : {}) },
+              smoke: `${rel}/svc/check.sh`,
+            },
+          },
+        };
+        writeFileSync(join(dir, 'project.json'), JSON.stringify(manifest));
+        execFile(
+          'node',
+          ['--import', pathToFileURL(join(dir, 'stub.mjs')).href, 'scripts/smoke.mjs'],
+          { cwd: root, env: { ...process.env, [BYPASS_SECRET_ENV]: 'sekrit-value-123', SMOKE_PROJECT_JSON: join(dir, 'project.json'), GITHUB_REF: 'refs/heads/develop', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_SHA: '' } },
+          (error, stdout, stderr) => done({ code: error ? ((error as { code?: number }).code ?? 1) : 0, out: stdout + stderr }),
+        );
+      });
+
+    // Timeout: spawns node and bash; 30 s.
+    it('a public app\'s script does not see the secret, though the job has it', { timeout: 30_000 }, async () => {
+      const result = await runWith(false);
+      expect(result.code).toBe(0);
+      expect(result.out).toContain('SECRET=[]');
+      expect(result.out).not.toContain('sekrit-value-123');
+    });
+
+    // Timeout: spawns node and bash; 30 s.
+    it('a protected app\'s script gets it', { timeout: 30_000 }, async () => {
+      const result = await runWith(true);
+      expect(result.code).toBe(0);
+      expect(result.out).toContain('SECRET=[sekrit-value-123]');
+    });
   });
 });
 
@@ -493,6 +589,16 @@ describe.skipIf(!existsSync(resolve(dirname(fileURLToPath(import.meta.url)), '..
     });
     expect(result.output).toContain('attempt 1: bundle=');
     expect(result.output).not.toContain('web ok');
+  });
+
+  // Timeout: spawns bash on the smoke script; 15 s.
+  it('does not print the secret when a check fails with the secret set', { timeout: 15_000 }, async () => {
+    const docs = await built();
+    const web = await serve(docs, ['sops.html'], [], 'sekrit-value-123');
+    const result = await run(web, 'sekrit-value-123');
+    expect(result.code).not.toBe(0);
+    expect(result.output).toMatch(/missing.*\/docs\/sops\.html/);
+    expect(result.output).not.toContain('sekrit-value-123');
   });
 
   // Timeout: spawns bash on the smoke script (151 ms quiet); 15 s.

@@ -52,38 +52,58 @@
 //                                        # gate follows $GITHUB_EVENT_NAME
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { provider } from './deploy/index.mjs';
+import { PROVIDERS, provider } from './deploy/index.mjs';
 import { ROOT, deployed, loadProject, productionBranch } from './project.mjs';
 
-// A deployment behind Vercel Authentication (Deployment Protection) answers 401
-// with a login page unless the request carries Vercel's Protection Bypass for
-// Automation header (available on every plan):
-// https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/protection-bypass-automation
-// An app says it is behind that with `deploy.protected: true` in project.json,
-// so a missing secret is known before any request is made. The secret reaches
-// the job as this environment variable (smoke.yml maps the repository secret
-// of the same name); it is sent only to a protected app, only as that header,
-// and is never written to a log: no message below interpolates it.
-export const BYPASS_SECRET_ENV = 'VERCEL_AUTOMATION_BYPASS_SECRET';
-export const BYPASS_HEADER = 'x-vercel-protection-bypass';
+// A deployment behind its provider's deployment protection (Vercel Authentication)
+// answers 401 with a login page unless the request carries the provider's
+// bypass header. An app says it is behind that with `deploy.protected: true`
+// in project.json, so a missing secret is known before any request is made.
+// The provider (scripts/deploy/index.mjs; vercel's is `bypass` in
+// scripts/deploy/vercel/smoke.mjs) names the header and the environment
+// variable carrying the secret. The secret is sent only to a protected app, only
+// as that header, never follows a redirect, and is never written to a log: no
+// message below interpolates it.
 export const GATE_ATTEMPTS = 40;
 export const GATE_INTERVAL_MS = 15_000;
 
-/** The headers a request to `app` carries: the bypass header for a protected app when there is a secret, else none. */
-export function bypassHeaders(app, secret) {
-  return app.deploy?.protected && secret ? { [BYPASS_HEADER]: secret } : {};
+/** The provider's bypass description for `app`, or null for an app that is not protected. */
+function bypassOf(app) {
+  return app.deploy?.protected ? provider(app.deploy.provider).bypass : null;
 }
 
-/** A message when a protected deployed app has no secret to get past Vercel Authentication, else null. Names the secret and the human step. */
-export function missingSecretProblem(project, secret) {
-  if (secret) return null;
-  const names = deployed(project).filter(([, app]) => app.deploy.protected).map(([name]) => name);
-  if (names.length === 0) return null;
-  return (
-    `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} behind Vercel Authentication (deploy.protected in project.json) but the repository secret ${BYPASS_SECRET_ENV} is not set. ` +
-    `A person must create it: in the Vercel project, Settings, Deployment Protection, turn on Protection Bypass for Automation and copy the secret; ` +
-    `then add it as the repository secret ${BYPASS_SECRET_ENV} (Settings, Secrets and variables, Actions). See README.md, Repository secrets.`
-  );
+/** The headers a request to `app` carries: the bypass header for a protected app when `env` has its secret, else none. */
+export function bypassHeaders(app, env) {
+  const bypass = bypassOf(app);
+  return bypass && env[bypass.secretEnv] ? { [bypass.header]: env[bypass.secretEnv] } : {};
+}
+
+/** A message when a protected deployed app has no secret in `env` to get past its protection, else null. Names the secret and the human step. */
+export function missingSecretProblem(project, env) {
+  const missing = deployed(project).flatMap(([name, app]) => {
+    const bypass = bypassOf(app);
+    return bypass && !env[bypass.secretEnv] ? [{ name, bypass }] : [];
+  });
+  if (missing.length === 0) return null;
+  return missing
+    .map(({ name, bypass }) => `${name} is behind deployment protection (deploy.protected in project.json) but the repository secret ${bypass.secretEnv} is not set. A person must create it: ${bypass.setup}.`)
+    .join(' ');
+}
+
+/** The environment variables that carry a bypass secret, for every provider. */
+export function bypassEnvNames() {
+  return Object.values(PROVIDERS).map((p) => p.bypass.secretEnv);
+}
+
+/** A fetchJson over `fetchFn`. A request carrying a bypass header never follows a redirect: Node's fetch would forward the header to wherever it points. */
+export function httpFetchJson(fetchFn = fetch) {
+  return async (url, headers = {}) => {
+    const guarded = Object.keys(headers).length > 0;
+    const response = await fetchFn(url, { headers, redirect: guarded ? 'manual' : 'follow', signal: AbortSignal.timeout(30_000) });
+    if (guarded && response.status >= 300 && response.status < 400) throw new Error(`${response.status} redirect not followed: a request carrying the bypass header stays on its own origin`);
+    if (!response.ok) throw new Error(`${response.status}`);
+    return response.json();
+  };
 }
 
 /** Every deployed app's URL, keyed by its name upper-cased: { API: ..., WEB: ... }. */
@@ -176,18 +196,18 @@ export function developProject(project) {
  * freshness wait entirely: each app is checked once, its reported commit is
  * logged for the record, and its own checks run regardless of whether that
  * commit matches `sha`. */
-export async function smoke({ project, sha, fetchJson, git, sleep, run, log, gate = true, bypassSecret = '' }) {
+export async function smoke({ project, sha, fetchJson, git, sleep, run, log, gate = true, env = {} }) {
   // Nothing deployed (an engine-only product, or an app not yet through
   // `deploy:add`) leaves nothing to wait for or check, so no commit is needed
   // either: the answer does not depend on $GITHUB_SHA. Anything deployed still
   // fails closed without one, just below.
   if (deployed(project).length === 0) return { ok: true, reason: 'nothing is deployed (no app has a deploy block): nothing to check' };
   if (gate && !sha) return { ok: false, reason: 'no commit to check: GITHUB_SHA is not set' };
-  const missing = missingSecretProblem(project, bypassSecret);
+  const missing = missingSecretProblem(project, env);
   if (missing) return { ok: false, reason: missing };
   const urls = appUrls(project);
   for (const [name, app] of deployed(project)) {
-    const headers = bypassHeaders(app, bypassSecret);
+    const headers = bypassHeaders(app, env);
     if (gate) {
       log(`::group::${name}: freshness gate`);
       const result = await waitForCommit({ project, name, sha, fetchJson, git, sleep, log, headers });
@@ -203,7 +223,7 @@ export async function smoke({ project, sha, fetchJson, git, sleep, run, log, gat
       log(`${name}: freshness gate skipped (no new commit to wait for); accepting whatever is deployed, serving ${deployedSha}`);
     }
     if (app.smoke) {
-      const status = run(app.smoke, urls, app.deploy.protected ? { [BYPASS_SECRET_ENV]: bypassSecret } : {});
+      const status = run(app.smoke, urls, app.deploy.protected ? { [bypassOf(app).secretEnv]: env[bypassOf(app).secretEnv] } : {});
       if (status !== 0) return { ok: false, reason: `${name}: ${app.smoke} failed (exit ${status})` };
     }
   }
@@ -240,18 +260,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     project,
     sha: process.env.GITHUB_SHA,
     gate: gateForEvent(process.env.GITHUB_EVENT_NAME),
-    bypassSecret: process.env[BYPASS_SECRET_ENV] ?? '',
-    fetchJson: async (url, headers = {}) => {
-      const response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
-      if (!response.ok) throw new Error(`${response.status}`);
-      return response.json();
-    },
+    env: process.env,
+    fetchJson: httpFetchJson(),
     git: runGit,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    // The secret is stripped from the inherited environment and added back only for a protected app's script.
+    // Every provider's bypass secret is stripped from the inherited environment and added back only for a protected app's script.
     run: (script, urls, extraEnv = {}) => {
       const inherited = { ...process.env };
-      delete inherited[BYPASS_SECRET_ENV];
+      for (const name of bypassEnvNames()) delete inherited[name];
       return spawnSync('bash', [script], { cwd: ROOT, stdio: 'inherit', env: { ...inherited, ...urls, ...extraEnv } }).status ?? -1;
     },
     log: (line) => console.log(line),

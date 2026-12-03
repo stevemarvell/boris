@@ -6,10 +6,10 @@ export interface Result {
   ok: boolean;
   reason: string;
 }
-export declare const BYPASS_SECRET_ENV: 'VERCEL_AUTOMATION_BYPASS_SECRET';
-export declare const BYPASS_HEADER: 'x-vercel-protection-bypass';
-export declare function bypassHeaders(app: App, secret: string | undefined): Record<string, string>;
-export declare function missingSecretProblem(project: Project, secret: string | undefined): string | null;
+export declare function bypassHeaders(app: App, env: Record<string, string | undefined>): Record<string, string>;
+export declare function missingSecretProblem(project: Project, env: Record<string, string | undefined>): string | null;
+export declare function bypassEnvNames(): string[];
+export declare function httpFetchJson(fetchFn?: typeof fetch): FetchJson;
 export declare const GATE_ATTEMPTS: number;
 export declare const GATE_INTERVAL_MS: number;
 export declare function appUrls(project: Project): Record<string, string>;
@@ -34,7 +34,7 @@ export declare function smoke(options: {
   run: (script: string, urls: Record<string, string>, extraEnv?: Record<string, string>) => number;
   log: (line: string) => void;
   gate?: boolean;
-  bypassSecret?: string;
+  env?: Record<string, string | undefined>;
 }): Promise<Result>;
 export declare function runGit(args: string[], cwd?: string): { status: number; stdout: string };
 export declare function isCommitSha(value: unknown): boolean;
