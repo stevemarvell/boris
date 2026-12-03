@@ -85,8 +85,36 @@ script from that checkout before its main work starts. The third is the `pr
 checks` job in `.github/workflows/pr-checks.yml`, which carries a write-scoped
 token instead and is described after them; since #359 its scripts come from the
 base commit, not the pull request. Every checkout sets
-`persist-credentials: false`, so none leaves a token in `.git/config`; a test
-(`scripts/test/checkout-credentials.test.ts`) fails on any that does not. In
+`persist-credentials: false`, so no checkout leaves its token in `.git/config` (the
+exception below is a window inside one step, not a persisted credential); a test
+(`scripts/test/checkout-credentials.test.ts`) fails on any that does not.
+
+The two review jobs, and `claude.yml`, still fetch a pull request's head
+through `claude-code-action`, which does so *before* it configures its own git
+authentication; with nothing persisted, that fetch fails on a repository that is
+not public (#438: `could not read Username`; a public one fetches anonymously,
+which hid it here). The pinned action has no input that fixes this (its
+`github_token` only feeds its later auth), so each job sets its own job token as
+a local `http.<server>/.extraheader` in the step before the action. That token is
+`contents: read` plus `pull-requests: write` in the two review jobs, and
+`contents: read` in `claude.yml`.
+
+What makes that safe is the pinned `claude-code-action` (c84e279): its
+`replaceCheckoutCredentials` unsets that same key, in the local config and in
+every included file, before the Claude session starts. The window is bounded to
+the action's own setup, which is all that runs between the "Give" step and that
+unset. What voids it: an action bump that changes or drops that unset, a widened
+job token, or any step inserted between "Give the action's first fetch a
+credential" and the action. The `always()` step "Take the fetch credential back
+off" is defence in depth for a failure before the action's own unset, not the
+control. For context, and not new: the action then writes its own token into
+`.git/config` for the session, by design.
+`scripts/test/claude-code-review-workflow.test.ts` pins the pair, its position
+immediately before the action, and the `persist-credentials: false` it works
+around, in all three jobs. Proof on a non-public repository is the first product
+pull request after a sync.
+
+In
 all three jobs the workflow file itself is read from the pull request's ref
 (`pull_request`), so a pull request that edits the workflow runs its own steps
 with what the job holds; that is bounded by one account with write access and
