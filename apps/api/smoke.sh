@@ -12,6 +12,18 @@
 set -e
 : "${API:?API is not set}"
 
+# A deployment behind Vercel Authentication needs Vercel's bypass header
+# (scripts/smoke.mjs sets this variable only for an app marked protected).
+# Every curl below goes through this function, so none can forget it. The
+# secret is only ever sent as that header and is never echoed.
+curl() {
+  if [ -n "${VERCEL_AUTOMATION_BYPASS_SECRET:-}" ]; then
+    command curl -H "x-vercel-protection-bypass: $VERCEL_AUTOMATION_BYPASS_SECRET" "$@"
+  else
+    command curl "$@"
+  fi
+}
+
 healthy() (
   # The API is a Vercel serverless function, so the first request after an
   # idle period is a cold start.
