@@ -186,8 +186,13 @@ This writes the app's `deploy` block into `project.json`, adds its
 `vercel.json` and `deployment` skill, and prints the steps that are yours:
 
 1. **[you]** Create the Vercel project with Root Directory `apps/<app>`.
-2. **[you]** Turn off Vercel Authentication under Deployment Protection, or
-   smoke checks and agents get a login page instead of the app.
+2. **[you]** For a public app, turn off Vercel Authentication under
+   Deployment Protection, or smoke checks and agents get a login page instead
+   of the app. For a private app, leave it on, set `"protected": true` in the
+   app's `deploy` block in `project.json`, and add the
+   `VERCEL_AUTOMATION_BYPASS_SECRET` secret (see *Repository secrets*): smoke
+   then sends Vercel's `x-vercel-protection-bypass` header, and fails naming
+   the secret if it is missing.
 3. **[you]** Copy the production URL from the project's domain list. Don't
    guess it: the short alias isn't guaranteed.
 4. **[you]** Add a team-scoped `VERCEL_TOKEN` secret before the first PR
@@ -354,7 +359,8 @@ flowchart LR
    in that provider's `vercel.json` and `deployment` skill
    (`scripts/deploy/vercel/template/`), and prints the steps that are yours:
    creating the real Vercel project, turning off Deployment Protection's
-   Vercel Authentication, copying the real production URL, and adding
+   Vercel Authentication (or, for a private app, setting `deploy.protected` and
+   the bypass secret), copying the real production URL, and adding
    `VERCEL_TOKEN`.
 4. **Rewrite [`docs/data-governance.md`](docs/data-governance.md)** before
    deploying anything real. Its verdict applies while nothing is deployed,
@@ -386,6 +392,7 @@ reports which are missing by name only.
 | --- | --- | --- |
 | `CLAUDE_CODE_OAUTH_TOKEN` | The code and security reviews, and `@claude` in issues and PRs. | **Before the first pull request.** `claude setup-token`. |
 | `VERCEL_TOKEN` | Preview cleanup for apps that `npm run deploy:add` put on Vercel. | **Before the first pull request closes** after a Vercel project exists. Team-scoped, with an expiry recorded here. Not needed while nothing is deployed. |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | `smoke`, for an app whose `deploy` block says `"protected": true` (Vercel Authentication left on). Sent only to that app, only as the `x-vercel-protection-bypass` header ([Protection Bypass for Automation](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/protection-bypass-automation), available on every plan). | **Before the first `smoke` run of a protected app.** In the Vercel project, Settings, Deployment Protection, turn on Protection Bypass for Automation and copy the secret, then `gh secret set VERCEL_AUTOMATION_BYPASS_SECRET`. Not needed for a public app. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Merge notifications. | Optional, whenever wanted. |
 | `GRAFANA_CLOUD_OTLP_ENDPOINT`, `GRAFANA_CLOUD_OTLP_AUTH` | Telemetry from the Claude CI jobs ([`telemetry/`](telemetry/README.md)). | Optional, whenever wanted. |
 

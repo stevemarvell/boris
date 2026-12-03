@@ -46,6 +46,15 @@ deployed through it: an agent reviewing a pull request has to be able to
 load one. That stays true the day deployment comes back, and is recorded
 here so it isn't re-discovered as a surprise.
 
+A product that keeps Vercel Authentication on for its deployments marks the
+app `"protected": true` in its `deploy` block. `smoke` then sends Vercel's
+`x-vercel-protection-bypass` header, from the `VERCEL_AUTOMATION_BYPASS_SECRET`
+repository secret, on every request to that app, and only to that app; it
+fails naming the secret if it is not set. The secret is a credential that lets
+a request past Deployment Protection, so it is held as a repository secret
+only, is never echoed by `smoke`, and is rotated in the Vercel project's
+Deployment Protection settings.
+
 ## Why that is acceptable
 
 Nothing is exposed because nothing is deployed. There is nothing to protect,
