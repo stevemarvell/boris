@@ -432,7 +432,6 @@ describe('the AI layer names no application', () => {
       '.claude/hooks/verify-on-stop.mjs',
       '.claude/hooks/format-edited.mjs',
       '.github/workflows/verify.yml',
-      '.github/workflows/telegram-notify.yml',
     ];
     const project = loadProject();
     const names = [

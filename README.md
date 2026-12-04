@@ -149,9 +149,9 @@ it. An empty one is accepted, but one with any branch is refused.
    - files one issue for you, labelled `human` + `do not automate`: the token
      above. Agent work is filed as ordinary issues, rank label only and
      unassigned: merging Dependabot's first PR, and rewriting the README and
-     `CLAUDE.md` around the product. Telegram and Grafana are optional and
-     filed only when asked for, as `human` issues:
-     `node scripts/setup.mjs check --with telegram,grafana` (any other name
+     `CLAUDE.md` around the product. Grafana is optional and
+     filed only when asked for, as a `human` issue:
+     `node scripts/setup.mjs check --with grafana` (any other name
      exits 2, naming the valid ones);
    - adds the story template issue, filed from `.github/ISSUE_TEMPLATE/story.md`,
      the same file GitHub's "New issue" button offers;
@@ -393,7 +393,6 @@ reports which are missing by name only.
 | `CLAUDE_CODE_OAUTH_TOKEN` | The code and security reviews, and `@claude` in issues and PRs. | **Before the first pull request.** `claude setup-token`. |
 | `VERCEL_TOKEN` | Preview cleanup for apps that `npm run deploy:add` put on Vercel. | **Before the first pull request closes** after a Vercel project exists. Team-scoped, with an expiry recorded here. Not needed while nothing is deployed. |
 | `VERCEL_AUTOMATION_BYPASS_SECRET` | `smoke`, for an app whose `deploy` block says `"protected": true` (Vercel Authentication left on). Sent only to that app, only as the `x-vercel-protection-bypass` header ([Protection Bypass for Automation](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/protection-bypass-automation), available on every plan). | **Before the first `smoke` run of a protected app.** In the Vercel project, Settings, Deployment Protection, turn on Protection Bypass for Automation and copy the secret, then `gh secret set VERCEL_AUTOMATION_BYPASS_SECRET`. Not needed for a public app. Vercel gives it no expiry: record the date of the last rotation here, and see *A fifth credential* in `docs/data-governance.md`. |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Merge notifications. | Optional, whenever wanted. |
 | `GRAFANA_CLOUD_OTLP_ENDPOINT`, `GRAFANA_CLOUD_OTLP_AUTH` | Telemetry from the Claude CI jobs ([`telemetry/`](telemetry/README.md)). | Optional, whenever wanted. |
 
 Deploys don't use a token: they run through Vercel's Git integration.
